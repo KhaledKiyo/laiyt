@@ -16,6 +16,7 @@ class History:
     def __init__(self, path) -> None:
         self.path = path
         self.data: dict = {}
+        self.system_prompt = dict(SYSTEM_PROMPT)
 
     def load(self):
         try:
@@ -25,27 +26,29 @@ class History:
             messages = his.get("messages", [])
 
             if not messages:
-                messages.append(SYSTEM_PROMPT)
+                messages.append(dict(self.system_prompt))
             elif messages[0].get("role") != "system":
-                messages.insert(0, SYSTEM_PROMPT)
+                self.system_prompt = dict(SYSTEM_PROMPT)
+                messages.insert(0, dict(self.system_prompt))
             else:
-                messages[0] = SYSTEM_PROMPT
+                self.system_prompt = messages[0]
 
             his["messages"] = messages
             print("history found.")
 
         except (FileNotFoundError, json.JSONDecodeError):
             print("No history found. Creating initial history...")
-            his = {"messages": [SYSTEM_PROMPT]}
+            his = {"messages": [dict(self.system_prompt)]}
 
         self.data = his
         return self
 
     def clear(self):
-        self.data["messages"] = [SYSTEM_PROMPT]
+        self.data["messages"] = [dict(self.system_prompt)]
 
     def set_system(self, content):
-        self.data["messages"][0] = {"role": "system", "content": content}
+        self.system_prompt = {"role": "system", "content": content}
+        self.data["messages"][0] = dict(self.system_prompt)
 
     def add(self, role, content):
         self.data["messages"].append(
@@ -66,8 +69,8 @@ def parse_args():
     parser.add_argument(
         "--model",
         "-m",
-        default="llama3.2:1b",
-        help="Ollama model name (default: llama3.2:1b)",
+        default="qwen3.5:4b",
+        help="Ollama model name (default: qwen3.5:4b)",
     )
     parser.add_argument(
         "--system",
@@ -105,10 +108,10 @@ def main():
             print("\nBye!")
             break
 
-        if not user_input:
+        if not user_input.strip():
             continue
 
-        command = user_input.lower()
+        command = user_input.strip().lower()
         if command in ["/exit", "/e"]:
             print("Bye!")
             break
@@ -128,31 +131,31 @@ def main():
                 for m in history.data["messages"]
             ],
             "stream": True,
+            "think": False,
         }
 
+        full_assistant_response = ""
         try:
-            response = req.post(url, json=prompt, stream=True)
-            response.raise_for_status()
+            with req.post(url, json=prompt, stream=True) as response:
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if not line:
+                        continue
+                    try:
+                        data = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    content = data.get("message", {}).get("content", "")
+                    print(content, end="", flush=True)
+                    full_assistant_response += content
         except req.exceptions.RequestException as e:
             print(f"Error: {e}")
+            history.data["messages"].pop()
             continue
-
-        full_assistant_response = ""
-        for line in response.iter_lines():
-            if not line:
-                continue
-            try:
-                data = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            content = data.get("message", {}).get("content", "")
-            print(content, end="", flush=True)
-            full_assistant_response += content
         print()
 
         history.add("assistant", full_assistant_response)
         history.save()
-
 
 if __name__ == "__main__":
     main()
